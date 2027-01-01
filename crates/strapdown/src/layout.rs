@@ -192,7 +192,7 @@ macro_rules! common {
 static ON_EARTH: [BlockRows; 5] = common!("x", "y", "z");
 static IN_A_ROOM: [BlockRows; 5] = common!("north", "east", "down");
 /// The order is that of the numbers in the planar filter's state.
-static ON_A_PLANE: [BlockRows; 8] = [
+static ON_A_PLANE: [BlockRows; 9] = [
     rows(StateBlock::Position, components!("m": "north", "east")),
     rows(StateBlock::Heading, components!("rad": "down")),
     rows(StateBlock::Velocity, components!("m/s": "forward", "right")),
@@ -201,6 +201,7 @@ static ON_A_PLANE: [BlockRows; 8] = [
     rows(StateBlock::GyroBias, components!("rad/s": "down")),
     rows(StateBlock::AccelBias, components!("m/s^2": "forward", "right")),
     rows(StateBlock::MagBias, components!("T": "forward", "right")),
+    rows(StateBlock::GnssError, components!("m": "north", "east")),
 ];
 /// The [extra states](NavState#extra-states), in their order.
 static EXTRA: [BlockRows; 10] = [
@@ -347,8 +348,10 @@ impl StateLayout {
             StateBlock::WaterCurrent => groups.water_current.is_some(),
             _ => true,
         };
-        // Only a planar filter has this one among its first, and always.
-        let is_first = move |rows: &&BlockRows| rows.block == StateBlock::MagBias || is_there(rows);
+        // Only a planar filter has these among its first, and always.
+        let is_first = move |rows: &&BlockRows| {
+            matches!(rows.block, StateBlock::MagBias | StateBlock::GnssError) || is_there(rows)
+        };
         let blocks = self.first.iter().filter(is_first).chain(EXTRA.iter().filter(is_there));
         blocks.map(move |rows| {
             // Of a calibration, only the parts that are there.

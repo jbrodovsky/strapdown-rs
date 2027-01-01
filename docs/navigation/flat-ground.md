@@ -47,8 +47,9 @@ your sensor doesn't measure as `None`.
 
 ## Theory
 
-The state has thirteen numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
-turn rate $r$, how fast $u$ changes, $a$, the biases of a gyroscope and two accelerometers, and those of a magnetometer ahead and to the right. With $R(\psi)$ from the axes
+The state has fifteen numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
+turn rate $r$, how fast $u$ changes, $a$, the biases of a gyroscope and two accelerometers, those of a magnetometer ahead and to the right,
+and the lasting error of a GNSS receiver to the north and to the east. With $R(\psi)$ from the axes
 of the vehicle to north and east:
 
 $$
@@ -173,6 +174,36 @@ The test `a_magnetometer_holds_the_heading` in `strapdown-physics` runs this. Th
 - **On a slope of 3 degrees, the heading can be off by 7.** The navigator takes the ground to be level, and the field mostly
   points down.
 - **The start has to be right within about 60 degrees**, and `heading_sigma` has to say how far off it may be.
+
+## A GNSS receiver whose error lasts
+
+What the ionosphere and reflected signals do to a position stays about the same for minutes. A navigator that takes it for noise
+averages fix after fix, believes its position to be good to centimetres, and follows the error of the receiver. So say how large
+that error is and how long it lasts:
+
+```rust
+let config = PlanarConfig {
+    gnss_error: Some(GaussMarkov {
+        deviation: Length::new::<meter>(1.5),
+        time_constant: Time::new::<second>(300.0),
+    }),
+    ..PlanarConfig::new(plane)
+};
+```
+
+This is from 60 simulated runs of a minute with wheels and such a receiver. They start at a place that is known to 1 cm. The last
+column is the mean of the squared error over its stated variance, which should be 1:
+
+| The navigator | position (cm) | error against what is stated |
+|---|---|---|
+| isn't told of the lasting error | 120 | 62 |
+| is told | 16 | 0.67 |
+
+The test `a_receiver_with_a_lasting_error_is_as_wrong_as_the_navigator_says` in `strapdown-physics` runs this.
+
+- **Fixes alone can't tell the error from the position.** The navigator then states about the deviation of the lasting error, however
+  many fixes come. A tag, motion capture or a well-known start can, and the position is then as good as that.
+- **The deviation has to be less than what the receiver states of a fix**, because a receiver states all of its error.
 
 ## Wheels that slip
 

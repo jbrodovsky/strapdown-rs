@@ -359,7 +359,7 @@ impl InsSettings {
             gate: gate.map(GateSettings::from),
             unmodeled_magnetic_field_t: unmodeled_magnetic_field.value,
             lasting_gnss_error_ned_m: match lasting_gnss_error {
-                LastingGnssError::AsStated => None,
+                LastingGnssError::AsStated | LastingGnssError::AsStatedByMore(_) => None,
                 LastingGnssError::NorthEastDown(deviations) => Some(deviations.map(|deviation| deviation.value)),
             },
             gnss_timing_error_s: gnss_timing_error.value,

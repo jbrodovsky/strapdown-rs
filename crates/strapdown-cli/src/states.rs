@@ -14,10 +14,10 @@ use serde::Serialize;
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, Geodetic, Giver, GyroBiasWalk, GyroNoise, InsNoise, LatitudeLongitude,
-    LocalConfig, LocalNavigator, MagBiasWalk, Micros, NavError, Observation, PlanarConfig, PlanarMagnetometer,
-    PlanarNavigator, Rot, StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3,
-    WindWalk, blocks,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BlockNoise, Geodetic, Giver, GyroBiasWalk, GyroNoise, InsNoise,
+    LatitudeLongitude, LocalConfig, LocalNavigator, MagBiasWalk, Micros, NavError, Observation, PlanarConfig,
+    PlanarMagnetometer, PlanarNavigator, Rot, StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow,
+    TangentPlane, Vec3, WindWalk, blocks,
 };
 
 use crate::config::{
@@ -182,7 +182,7 @@ impl FilterReport {
         Self::new("local", &LocalNavigator::layout(), config.observations())
     }
 
-    /// The filter of a [`PlanarNavigator`] on a plane with a place on the Earth, a magnetometer and an antenna above the point that is navigated.
+    /// The filter of a [`PlanarNavigator`] on a plane with a place on the Earth, a magnetometer, a GNSS receiver with lasting errors and an antenna above the point that is navigated.
     /// No config asks for one.
     ///
     /// # Errors
@@ -193,6 +193,7 @@ impl FilterReport {
             20.0, 2.0, 45.0,
         ));
         let config = PlanarConfig {
+            gnss_error: Some(BlockNoise::DEFAULT.gnss_error),
             magnetometer: Some(magnetometer),
             ..PlanarConfig::new(TangentPlane::new(some_place()?))
         };

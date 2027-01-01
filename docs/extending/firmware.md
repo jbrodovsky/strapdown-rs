@@ -109,30 +109,30 @@ size: a change that costs has to say so, and one that saves
 has to move the baseline, or the next one could spend the saving unseen. `just footprint-baseline` writes the baseline
 anew. The counts of instructions are the same on every computer, and the sizes nearly so.
 
-These are the numbers of 30 December 2026:
+These are the numbers of 1 January 2027:
 
 | INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time |  | 0.03 | 0.28 | 15 % | 193 | 8 | 8 | 16 | 26 | 7 % |
-| 1 | `f64` | delayed horizon |  | 0.03 | 0.30 | 16 % | 209 | 19 | 19 | 22 | 38 | 11 % |
-| 1 | `f32` | on time |  | 0.03 | 0.25 | 13 % | 188 | 7 | 7 | 13 | 24 | 6 % |
-| 1 | `f32` | delayed horizon |  | 0.03 | 0.27 | 14 % | 203 | 16 | 16 | 16 | 29 | 9 % |
-| 2 | `f64` | on time | at once | 0.07 | 0.61 | 32 % | 208 | 21 | 24 | 16 | 29 | 10 % |
-| 2 | `f64` | on time | spread | 0.07 | 0.35 | 18 % | 208 | 21 | 24 | 16 | 30 | 11 % |
-| 2 | `f64` | delayed horizon | at once | 0.08 | 0.63 | 33 % | 224 | 43 | 46 | 22 | 40 | 17 % |
-| 2 | `f64` | delayed horizon | spread | 0.08 | 0.38 | 20 % | 224 | 43 | 46 | 22 | 42 | 17 % |
-| 2 | `f32` | on time | at once | 0.06 | 0.56 | 29 % | 203 | 18 | 21 | 13 | 27 | 9 % |
-| 2 | `f32` | on time | spread | 0.06 | 0.33 | 17 % | 203 | 18 | 21 | 13 | 28 | 10 % |
-| 2 | `f32` | delayed horizon | at once | 0.08 | 0.56 | 29 % | 218 | 37 | 40 | 17 | 32 | 14 % |
-| 2 | `f32` | delayed horizon | spread | 0.08 | 0.35 | 18 % | 218 | 37 | 40 | 17 | 33 | 14 % |
-| 3 | `f64` | on time | at once | 0.10 | 0.92 | 48 % | 210 | 32 | 37 | 16 | 29 | 13 % |
-| 3 | `f64` | on time | spread | 0.10 | 0.37 | 19 % | 210 | 32 | 37 | 16 | 30 | 13 % |
-| 3 | `f64` | delayed horizon | at once | 0.12 | 0.94 | 49 % | 226 | 64 | 69 | 22 | 40 | 21 % |
-| 3 | `f64` | delayed horizon | spread | 0.12 | 0.39 | 20 % | 226 | 64 | 69 | 22 | 42 | 22 % |
-| 3 | `f32` | on time | at once | 0.09 | 0.84 | 44 % | 205 | 27 | 32 | 13 | 27 | 12 % |
-| 3 | `f32` | on time | spread | 0.10 | 0.34 | 18 % | 205 | 27 | 32 | 13 | 28 | 12 % |
-| 3 | `f32` | delayed horizon | at once | 0.11 | 0.84 | 44 % | 220 | 56 | 61 | 17 | 32 | 18 % |
-| 3 | `f32` | delayed horizon | spread | 0.12 | 0.36 | 19 % | 220 | 56 | 61 | 17 | 33 | 18 % |
+| 1 | `f64` | on time |  | 0.03 | 0.28 | 15 % | 194 | 8 | 8 | 16 | 26 | 7 % |
+| 1 | `f64` | delayed horizon |  | 0.03 | 0.30 | 16 % | 210 | 19 | 19 | 22 | 38 | 11 % |
+| 1 | `f32` | on time |  | 0.03 | 0.25 | 13 % | 188 | 7 | 7 | 13 | 20 | 5 % |
+| 1 | `f32` | delayed horizon |  | 0.03 | 0.27 | 14 % | 203 | 16 | 16 | 16 | 25 | 8 % |
+| 2 | `f64` | on time | at once | 0.07 | 0.61 | 32 % | 209 | 21 | 24 | 16 | 29 | 10 % |
+| 2 | `f64` | on time | spread | 0.07 | 0.35 | 18 % | 209 | 21 | 24 | 16 | 30 | 11 % |
+| 2 | `f64` | delayed horizon | at once | 0.08 | 0.63 | 33 % | 225 | 43 | 46 | 22 | 41 | 17 % |
+| 2 | `f64` | delayed horizon | spread | 0.08 | 0.38 | 20 % | 225 | 43 | 46 | 22 | 42 | 17 % |
+| 2 | `f32` | on time | at once | 0.06 | 0.56 | 29 % | 203 | 18 | 21 | 13 | 22 | 8 % |
+| 2 | `f32` | on time | spread | 0.06 | 0.33 | 17 % | 204 | 18 | 21 | 13 | 23 | 9 % |
+| 2 | `f32` | delayed horizon | at once | 0.08 | 0.56 | 29 % | 218 | 37 | 40 | 17 | 27 | 13 % |
+| 2 | `f32` | delayed horizon | spread | 0.08 | 0.35 | 18 % | 218 | 37 | 40 | 17 | 28 | 13 % |
+| 3 | `f64` | on time | at once | 0.10 | 0.93 | 48 % | 211 | 32 | 37 | 16 | 29 | 13 % |
+| 3 | `f64` | on time | spread | 0.10 | 0.37 | 19 % | 211 | 32 | 37 | 16 | 30 | 13 % |
+| 3 | `f64` | delayed horizon | at once | 0.12 | 0.94 | 49 % | 227 | 64 | 69 | 22 | 41 | 21 % |
+| 3 | `f64` | delayed horizon | spread | 0.12 | 0.39 | 20 % | 227 | 64 | 69 | 22 | 42 | 22 % |
+| 3 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 205 | 27 | 32 | 13 | 22 | 11 % |
+| 3 | `f32` | on time | spread | 0.10 | 0.34 | 18 % | 205 | 27 | 32 | 13 | 23 | 11 % |
+| 3 | `f32` | delayed horizon | at once | 0.11 | 0.85 | 44 % | 220 | 56 | 61 | 17 | 27 | 17 % |
+| 3 | `f32` | delayed horizon | spread | 0.12 | 0.36 | 19 % | 220 | 56 | 61 | 17 | 28 | 17 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
@@ -151,7 +151,7 @@ These are the numbers of 30 December 2026:
   navigation as this firmware really holds it. The RAM of the budget is that and the deeper of the two stacks.
 - **These counts are lower than those of a simulated flight** with the same filters. Here the vehicle stands still, no
   gate refuses a measurement and no IMU is switched. Why the difference is as large as it is wasn't found.
-- **`f32` for the error state** saves a tenth of the instructions and of the stack of a step, and little of the
+- **`f32` for the error state** saves a tenth of the instructions and a quarter to a third of the stack of a step, and little of the
   flash and of the navigation itself.
 - **A delayed horizon** more than doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
   one.

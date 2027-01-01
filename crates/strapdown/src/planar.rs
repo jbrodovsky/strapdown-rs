@@ -55,6 +55,14 @@
 //! **Magnetometers have no such way back.** Steel nearby lasts for more than five samples, so a sample that doesn't fit is only
 //! rejected. Whoever turns the robot by hand while nothing else shows it has to start the navigator anew.
 //!
+//! # Lasting errors of GNSS
+//!
+//! What the ionosphere and reflected signals do to a position stays the same for minutes. A filter that takes it for noise
+//! averages fix after fix, and soon believes to know the position to centimetres. With a
+//! [`gnss_error`](PlanarConfig::gnss_error), the navigator estimates that error beside the position, and so says how uncertain
+//! the position truly is. Fixes alone can't tell the two apart. Other sources of positions can, and then the position
+//! is as good as they are.
+//!
 //! # What it takes for granted
 //!
 //! - **The ground is flat and level.** On a slope of one degree, an accelerometer reads 0.17 m/s^2 too much. The filter
@@ -93,18 +101,18 @@ use uom::si::velocity::meter_per_second;
 
 use crate::error::{check_more_than_zero, check_zero_or_more};
 use crate::gnss::is_finite;
-use crate::ins::{GateDecision, update_through_gate};
+use crate::ins::{GateDecision, new_in_each_fix, update_through_gate};
 use crate::layout::{ANY, by};
 use crate::{
-    AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
-    GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MagSample, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, Observation, Observer, OdometrySample, Outcome, Position,
-    PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, StateBlock, StateLayout, TangentPlane, Vec3,
-    VelocityFix,
+    AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, GaussMarkov,
+    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MagSample,
+    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Observation, Observer, OdometrySample, Outcome,
+    Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, StateBlock, StateLayout, TangentPlane,
+    Vec3, VelocityFix,
 };
 use models::{FieldModel, NumberModel, Point, PointModel, Shown};
 use pose_stream::PoseStream;
-use state::{PlanarProcess, PlanarState, StateVector};
+use state::{PlanarProcess, PlanarState, StateVector, error_over};
 use travel::{Since, Travel};
 
 pub use drive::{DifferentialDrive, WheelNoise, WheelRates};
@@ -168,6 +176,12 @@ pub struct PlanarConfig {
     pub gyro_bias: AngularVelocity,
     /// From the point that the state describes to the GNSS antenna. The part along the down axis doesn't matter.
     pub gnss_lever_arm: Vec3<Body, Position>,
+    /// How far the GNSS receiver is off for longer than one fix, along north and along east, or `None` if each fix is off by
+    /// another amount. See [lasting errors](self#lasting-errors-of-gnss).
+    ///
+    /// A receiver states all of its error, so this has to be less than what it states. A receiver that changes between metres
+    /// and centimetres, as with RTK, has no one deviation that is right.
+    pub gnss_error: Option<GaussMarkov<Length>>,
     /// What the navigator needs to know to go by a magnetometer, or `None` to use none.
     pub magnetometer: Option<PlanarMagnetometer>,
     /// Which fixes are rejected as outliers, or `None` to fuse every one.
@@ -194,6 +208,7 @@ impl PlanarConfig {
             accel_bias: Acceleration::new::<meter_per_second_squared>(0.3),
             gyro_bias: AngularVelocity::new::<degree_per_second>(1.0),
             gnss_lever_arm: Vec3::zeros(),
+            gnss_error: None,
             magnetometer: None,
             gate: Some(GateConfig::default()),
             longest_silence: Micros(250_000),
@@ -202,14 +217,20 @@ impl PlanarConfig {
 
     /// The measurements that a [`PlanarNavigator`] with these settings can fuse, each with the states that it shows.
     pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
-        use StateBlock::{AccelBias, GyroBias, Heading, MagBias, Position, SpeedChange, TurnRate, Velocity};
+        use StateBlock::{AccelBias, GnssError, GyroBias, Heading, MagBias, Position, SpeedChange, TurnRate, Velocity};
         let layout = PlanarNavigator::layout();
         let blocks = |blocks: &[StateBlock]| layout.select_blocks(blocks);
         let is_beside = self.gnss_lever_arm.si().xy() != Vector2::zeros();
-        let (gnss_position, gnss_velocity): (&[_], &[_]) = if is_beside {
-            (&[Position, Heading], &[Velocity, Heading, TurnRate])
+        let gnss_position: &[_] = match (is_beside, self.gnss_error.is_some()) {
+            (true, true) => &[Position, Heading, GnssError],
+            (true, false) => &[Position, Heading],
+            (false, true) => &[Position, GnssError],
+            (false, false) => &[Position],
+        };
+        let gnss_velocity: &[_] = if is_beside {
+            &[Velocity, Heading, TurnRate]
         } else {
-            (&[Position], &[Velocity, Heading])
+            &[Velocity, Heading]
         };
         let on_earth = |observation| (!self.plane.is_local()).then_some(observation);
         [
@@ -257,6 +278,10 @@ impl PlanarConfig {
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
+        if let Some(error) = &self.gnss_error {
+            check_more_than_zero(error.deviation.value, "lasting GNSS error")?;
+            check_more_than_zero(error.time_constant.value, "time constant of the lasting GNSS error")?;
+        }
         (self.magnetometer.as_ref()).map_or(Ok(()), PlanarMagnetometer::check)?;
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
@@ -270,6 +295,7 @@ impl PlanarConfig {
             heading_drift: self.heading_drift.get::<radian>(),
             gyro_bias: self.gyro_bias_walk.si(),
             accel_bias: self.accel_bias_walk.si(),
+            gnss_error: self.gnss_error,
             mag_bias: self.magnetometer.map_or(0.0, |sensor| sensor.bias_walk.si()),
         }
     }
@@ -279,6 +305,7 @@ impl PlanarConfig {
         let position = start.position_sigma.get::<meter>();
         let accel_bias = self.accel_bias.get::<meter_per_second_squared>();
         let mag_bias = self.magnetometer.map_or(UNUSED_MAG_BIAS, |sensor| sensor.bias.value);
+        let gnss_error = (self.gnss_error).map_or(UNUSED_GNSS_ERROR, |error| error.deviation.get::<meter>());
         PlanarState {
             north: position,
             east: position,
@@ -293,6 +320,8 @@ impl PlanarConfig {
             right_bias: accel_bias,
             forward_mag_bias: mag_bias,
             right_mag_bias: mag_bias,
+            gnss_north: gnss_error,
+            gnss_east: gnss_error,
         }
     }
 }
@@ -302,6 +331,8 @@ const REST_SPEED: f64 = 0.05;
 const REST_TURN_RATE: f64 = 0.05;
 /// The standard deviation of the bias of a magnetometer that isn't used, in teslas. It stays what it is and tells nothing.
 const UNUSED_MAG_BIAS: f64 = 1e-6;
+/// The same for the lasting error of a GNSS receiver that has none, in metres.
+const UNUSED_GNSS_ERROR: f64 = 1.0;
 
 /// The gates of the fixes, each kind for itself.
 #[derive(Clone, Debug)]
@@ -620,6 +651,7 @@ impl PlanarNavigator {
     /// else then, so it is a point beside the vehicle that a fix of the present would show.
     fn position_model(
         &self,
+        shown: Point,
         since: &Since,
         lever_arm: Vec3<Body, Position>,
         covariance: Matrix2<f64>,
@@ -627,7 +659,7 @@ impl PlanarNavigator {
     ) -> PointModel {
         let arm = Rotation2::new(-since.turn) * lever_arm.si().xy();
         PointModel {
-            shown: Point::Position,
+            shown,
             lever_arm: since.place + arm,
             covariance: covariance + Matrix2::identity() * self.way_variance(late_by),
         }
@@ -646,8 +678,10 @@ impl PlanarNavigator {
         covariance.fixed_view::<1, 1>(TURN_RATE, TURN_RATE).trace() * late_by * late_by
     }
 
+    /// Fuses a position that is `shown` as a [`Point::Position`] or a [`Point::GnssPosition`].
     fn fuse_position(
         &mut self,
+        shown: Point,
         position: Vec3<crate::Ecef, Position>,
         covariance: Matrix2<f64>,
         lever_arm: Vec3<Body, Position>,
@@ -656,7 +690,7 @@ impl PlanarNavigator {
         let Some(since) = self.travel.since(measured_at) else {
             return Ok(None);
         };
-        let model = self.position_model(&since, lever_arm, covariance, self.lateness(measured_at));
+        let model = self.position_model(shown, &since, lever_arm, covariance, self.lateness(measured_at));
         let measured = self.config.plane.to_local(&position).si().xy();
         let gate = self.gates.as_mut().map(|gates| &mut gates.position);
         let decision = update_through_gate(&mut self.filter, gate, &model, &measured)?;
@@ -781,6 +815,7 @@ impl PlanarNavigator {
         }
         self.predict(measured_at)?;
         self.fuse_position(
+            Point::Position,
             fix.position,
             along_ground(fix.covariance.si()),
             fix.lever_arm,
@@ -793,6 +828,21 @@ impl PlanarNavigator {
         self.predict(measured_at)?;
         let velocity = fix.velocity.si().xy();
         self.fuse_velocity(velocity, along_ground(fix.covariance.si()), fix.lever_arm, measured_at)
+    }
+
+    /// What the position of a fix shows, and its covariance. A receiver states all of its error, so what lasts of that is taken
+    /// out if the filter has it as states.
+    ///
+    /// The states are the error of now. Of a fix that is `late_by` seconds, only a part of that was there already, and the rest was another
+    /// error, of which the filter knows nothing.
+    fn gnss_position(&self, fix: &GnssFix, late_by: f64) -> (Point, Matrix2<f64>) {
+        let Some(error) = &self.config.gnss_error else {
+            return (Point::Position, along_ground(fix.position_covariance.si()));
+        };
+        let (kept, changed) = error_over(error, late_by);
+        let fix = new_in_each_fix(fix, error.deviation);
+        let covariance = along_ground(fix.position_covariance.si()) + Matrix2::identity() * changed;
+        (Point::GnssPosition { kept }, covariance)
     }
 
     /// Fuses the position of a fix, and then its velocity.
@@ -810,8 +860,8 @@ impl PlanarNavigator {
         fix.check()?;
         self.predict(measured_at)?;
         let lever_arm = self.config.gnss_lever_arm;
-        let covariance = along_ground(fix.position_covariance.si());
-        let position = self.fuse_position(fix.position, covariance, lever_arm, measured_at);
+        let (shown, covariance) = self.gnss_position(fix, self.lateness(measured_at));
+        let position = self.fuse_position(shown, fix.position, covariance, lever_arm, measured_at);
         let position = tell(MeasurementKind::GnssPosition, 2, measured_at, position, report);
         let (velocity, covariance) = match &fix.velocity {
             FixVelocity::None => return position,

@@ -505,6 +505,9 @@ pub struct EstimatorConfig {
     /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. `None` is what
     /// the receiver [states of its fixes](LastingGnssError::AsStated), and zeros are right for a simulated receiver whose errors are
     /// new in every fix.
+    ///
+    /// With several receivers, each navigator of the [`scheme`](Self::scheme) takes it for the error of all of its receivers
+    /// together. If `n` of them share a navigator and go wrong independently, that is the error of one over the root of `n`.
     #[serde(default)]
     pub gnss_lasting_error_ned_m: Option<[f64; 3]>,
     /// How far the time of a fix may be off without the receiver saying so, as a standard deviation in seconds. See

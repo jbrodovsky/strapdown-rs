@@ -11,14 +11,14 @@ use strapdown::nalgebra::{Rotation2, Vector2, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, time, velocity};
 use strapdown::{
-    AccelBiasWalk, DifferentialDrive, Estimator, Geodetic, GyroBiasWalk, LatitudeLongitude, MagneticField,
+    AccelBiasWalk, DifferentialDrive, Estimator, GaussMarkov, Geodetic, GyroBiasWalk, LatitudeLongitude, MagneticField,
     MeasurementReport, Micros, Motion, NavError, NavState15, Ned, Outcome, PlanarConfig, PlanarMagnetometer,
     PlanarNavigator, PlanarPose, PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId, TangentPlane,
     Vec3, WheelRates, mechanize,
 };
 use strapdown_physics::{
-    DifferentialRover, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
-    SimulatedPlant,
+    DifferentialRover, GnssErrors, GnssLastingErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RoverConfig,
+    Seed, SensorErrors, SensorSuite, SimulatedPlant,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -493,11 +493,17 @@ fn start() -> PlanarStart {
 /// Drives `RUNS` robots for a minute and compares each navigator with the truth at the end. It uses a magnetometer if there is
 /// one.
 fn score(errors: &SensorErrors, has_imu: bool) -> Score {
+    score_with(errors, has_imu, None)
+}
+
+/// The same for a navigator that is told of this lasting error of its GNSS receiver.
+fn score_with(errors: &SensorErrors, has_imu: bool, gnss_error: Option<GaussMarkov<Length>>) -> Score {
     let mut score = Score::default();
     let (mut fixes, mut rejected) = (0.0, 0.0);
     let runs = RUNS as f64;
     let config = PlanarConfig {
         magnetometer: errors.mag.map(|_| PlanarMagnetometer::new(field())),
+        gnss_error,
         ..PlanarConfig::new(plane())
     };
     for seed in 0..RUNS {
@@ -640,4 +646,34 @@ fn a_magnetometer_holds_the_heading() {
     assert!(with.degrees < 0.5 * without.degrees, "{without:?}, {with:?}");
     assert!(with.position < SUREST && with.heading < SUREST, "{with:?}");
     assert!(with.rejected < 0.002, "{with:?}");
+}
+
+/// Every fix of a minute is off by about the same. The navigator has to know that, or else it is far too sure.
+#[test]
+fn a_receiver_with_a_lasting_error_is_as_wrong_as_the_navigator_says() {
+    let time_constant = Time::new::<time::second>(300.0);
+    let lasting = GnssLastingErrors {
+        position_ned: [meters(1.5); 3],
+        position_time_constant: time_constant,
+        velocity_ned: [speed(0.0); 3],
+        velocity_time_constant: time_constant,
+    };
+    let receiver = GnssErrors {
+        position_ned: [meters(0.5); 3],
+        lasting: Some(lasting),
+        interval: Micros(200_000),
+        ..GnssErrors::zed_f9p_rtk()
+    };
+    let errors = SensorErrors {
+        gnss: Some(receiver),
+        ..sensors([Some(wheels()), None], None)
+    };
+    let told = GaussMarkov {
+        deviation: meters(1.5),
+        time_constant,
+    };
+    let [without, with] = [None, Some(told)].map(|error| score_with(&errors, false, error));
+    println!("{without:?}\n{with:?}");
+    assert!(without.position > 10.0, "{without:?}");
+    assert!(with.position < SUREST && with.heading < SUREST, "{with:?}");
 }
