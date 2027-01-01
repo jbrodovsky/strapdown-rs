@@ -16,14 +16,14 @@ use uom::si::length::meter;
 use super::history::Step;
 use super::models::{GroundModel, Number, NumberModel, Point, PointModel};
 use super::process::LocalProcess;
-use super::waiting::Aid;
+use super::waiting::{Aid, Speed};
 use super::{LocalConfig, State};
 use crate::baro::height_deviation;
 use crate::ins::{GateDecision, update_through_gate};
 use crate::planar::wrapped;
 use crate::{
-    AngularRate, BaroSample, Body, GateConfig, HeadingFix, InsNoise, NavError, Outcome, PositionFix, RangeSample, Vec3,
-    VelocityFix, pressure_height,
+    AngularRate, BaroSample, Body, BodySpeedModel, GateConfig, HeadingFix, InsNoise, NavError, Outcome, PositionFix,
+    RangeSample, Vec3, VelocityFix, pressure_height,
 };
 
 type Matrix16 = SMatrix<f64, 16, 16>;
@@ -41,6 +41,8 @@ struct Gates {
     heading: Gate<f64, Const<1>>,
     height: Gate<f64, Const<1>>,
     range: Gate<f64, Const<1>>,
+    /// For both speeds of odometry.
+    speed: Gate<f64, Const<1>>,
 }
 
 impl Gates {
@@ -58,6 +60,7 @@ impl Gates {
             heading: config.gate()?,
             height: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
             range: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
+            speed: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
         })
     }
 }
@@ -111,6 +114,7 @@ impl GatedFilter {
             Aid::Heading(fix) => self.fuse_heading(fix),
             Aid::Baro(sample) => self.fuse_height(sample).map(Some),
             Aid::Range(sample) => self.fuse_range(sample, floor),
+            Aid::Speed(speed) => self.fuse_speed(speed).map(Some),
         }
     }
 
@@ -153,6 +157,18 @@ impl GatedFilter {
         };
         let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
         Ok(update_through_gate(&mut self.filter, gate, &model, fix.velocity.si())?)
+    }
+
+    fn fuse_speed(&mut self, speed: &Speed) -> Result<GateDecision, NavError> {
+        let along = if speed.is_to_the_right {
+            BodySpeedModel::to_the_right
+        } else {
+            BodySpeedModel::forward
+        };
+        let model = along(speed.reading.sigma)?;
+        let gate = self.gates.as_mut().map(|gates| &mut gates.speed);
+        let measured = Vector1::new(speed.reading.value.value);
+        Ok(update_through_gate(&mut self.filter, gate, &model, &measured)?)
     }
 
     /// `None` if the nose points so far up or down that there is no heading.
